@@ -1481,14 +1481,15 @@ function gpsLive(c,t){const q=c.accuracy<=GPS_OK?'ok':c.accuracy<=100?'mid':'bad
    <div class="row" style="margin-top:10px"><button class="btn y" id="gpsUse">Usar esta ubicación</button><button class="btn" id="gpsCancel">Cancelar</button></div></div>`;
   $('#gpsUse').onclick=()=>gpsFinish();$('#gpsCancel').onclick=()=>{gpsStop();if(accC)map.removeLayer(accC);if(gpsDot)map.removeLayer(gpsDot);$('#res').innerHTML=''}}
 function gpsFinish(){const p=gpsBest;gpsStop();if(!p)return geoFail('No llegó ninguna lectura del GPS. Activa la ubicación del equipo y vuelve a intentar.');
-  const c=p.coords;gpsDraw(c);$('#c1').value=c.latitude.toFixed(6)+', '+c.longitude.toFixed(6);uno();
+  const c=p.coords;gpsDraw(c);$('#c1').value=c.latitude.toFixed(6)+', '+c.longitude.toFixed(6);uno();{const x=rows[rows.length-1];if(x){x.ref='Mi ubicación (GPS)';x.gpsAcc=c.accuracy;renderTable();if(gpsCed&&REG_URL)regAfter(x,gpsCed,c.accuracy)}}gpsCed=null;
   $('#res').insertAdjacentHTML('beforeend',`<div class="hint">Coordenada tomada del GPS · precisión ± ${fm(c.accuracy)}${c.accuracy>100?' (baja: activa el GPS o sal a un lugar abierto y vuelve a intentar)':''}. El círculo azul muestra el margen.</div>`)}
 function gpsErr(e){gpsStop();const sec=window.isSecureContext!==false;
   if(e.code===1&&!sec)return geoFail('El navegador bloquea el GPS porque la página se abrió como archivo desde el celular (WhatsApp, Descargas…).<br><br><b style="color:var(--tx)">Opciones:</b><br>• Ábrela desde un enlace <b style="color:var(--tx)">https://</b> (por ejemplo, subida a Google Sites o a un servidor).<br>• O en Google Maps mantén presionado el punto azul, copia la coordenada y pégala arriba.<br><br>En la computadora (Chrome o Edge) sí funciona abriéndola como archivo.');
   geoFail(e.code===1?'El permiso de ubicación está bloqueado. Toca el candado (o ⓘ) junto a la dirección de la página → Permisos → <b style="color:var(--tx)">Ubicación: Permitir</b>. En Windows revisa también Configuración → Privacidad → <b style="color:var(--tx)">Ubicación</b> activada. Luego vuelve a intentar.'
     :e.code===3?'Tardó demasiado en encontrar la señal. Activa el GPS, sal a un lugar abierto y vuelve a intentar.'
     :'El equipo no pudo determinar tu posición. Revisa que la ubicación (GPS) esté encendida.')}
-function gpsStart(){if(!navigator.geolocation)return geoFail('Este navegador no permite ubicar el equipo. Ábrelo con Chrome, Edge o Safari, o escribe la coordenada a mano.');
+function gpsStart(){if(REG_URL&&gpsW===null)return askCed().then(c=>{if(c){gpsCed=c;gpsStart0()}});gpsCed=null;gpsStart0()}
+function gpsStart0(){if(!navigator.geolocation)return geoFail('Este navegador no permite ubicar el equipo. Ábrelo con Chrome, Edge o Safari, o escribe la coordenada a mano.');
   if(gpsW!==null)return gpsFinish();
   const tab=document.querySelector('.tabs button[data-m="uno"]');if(tab&&!tab.classList.contains('on'))tab.click();
   gpsBest=null;const t0=Date.now();let first=true;gpsBtn('Buscando señal…',false);
@@ -1499,6 +1500,58 @@ function gpsStart(){if(!navigator.geolocation)return geoFail('Este navegador no 
     e=>{if(e.code===1)gpsErr(e)/* otros cortes: sigue esperando hasta el límite */},
     {enableHighAccuracy:true,timeout:GPS_MAX,maximumAge:0});
   gpsT=setTimeout(()=>{if(gpsBest)gpsFinish();else gpsErr({code:3})},GPS_MAX)}
+
+/* ===== registro de "Mi ubicación (GPS)" en la base (Google Sheets) ===== */
+let REG_URL='',gpsCed=null,regBusy=false;
+fetch('config.json',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(j=>{const u=j&&String(j.registro_url||'').trim();if(u&&/^https:\/\//.test(u)){REG_URL=u;regSend()}}).catch(()=>{});
+function cedOk(v){if(!/^\d{10}$/.test(v))return false;const pr=+v.slice(0,2);if(!((pr>=1&&pr<=24)||pr===30)||+v[2]>5)return false;
+  let s=0;for(let i=0;i<9;i++){let d=+v[i]*(i%2?1:2);if(d>9)d-=9;s+=d}return (10-s%10)%10===+v[9]}
+function askCed(){return new Promise(res=>{let last='';try{last=localStorage.getItem('azzCed')||''}catch(e){}
+  const w=document.createElement('div');w.className='cedw';
+  w.innerHTML=`<div class="cedb" role="dialog" aria-modal="true"><div class="cedt">Registrar mi ubicación</div>
+   <p class="lbl" style="margin-top:14px">Número de cédula</p><input id="cedI" inputmode="numeric" maxlength="10" autocomplete="off" placeholder="10 dígitos" value="${esc(last)}">
+   <div id="cedE" class="cede"></div>
+   <label class="cedc"><input type="checkbox" id="cedK"${last?' checked':''}> Autorizo que se registre mi cédula junto con mi ubicación GPS y el sector donde me encuentro.</label>
+   <div class="row" style="margin-top:14px"><button class="btn y" id="cedOk">Continuar</button><button class="btn" id="cedNo">Cancelar</button></div></div>`;
+  document.body.appendChild(w);const I=w.querySelector('#cedI'),E=w.querySelector('#cedE');setTimeout(()=>I.focus(),50);
+  I.addEventListener('input',()=>{I.value=I.value.replace(/\D/g,'').slice(0,10);E.textContent=''});
+  const end=v=>{w.remove();res(v)};
+  const go=()=>{const v=I.value.trim();if(!cedOk(v)){E.textContent=v.length<10?'La cédula debe tener 10 dígitos.':'Ese número de cédula no es válido. Revísalo.';I.focus();return}
+    if(!w.querySelector('#cedK').checked){E.textContent='Marca la autorización para continuar.';return}
+    try{localStorage.setItem('azzCed',v)}catch(e){}end(v)};
+  w.querySelector('#cedOk').onclick=go;w.querySelector('#cedNo').onclick=()=>end(null);I.addEventListener('keydown',e=>{if(e.key==='Enter')go();if(e.key==='Escape')end(null)});
+  w.addEventListener('click',e=>{if(e.target===w)end(null)})})}
+function regQ(){try{return JSON.parse(localStorage.getItem('azzRegQ')||'[]')}catch(e){return []}}
+function regSave(q){try{localStorage.setItem('azzRegQ',JSON.stringify(q))}catch(e){}}
+function regMsg(t,ok){const r=$('#res');if(!r)return;let d=document.getElementById('regMsg');if(!d){d=document.createElement('div');d.id='regMsg';r.appendChild(d)}
+  d.className='regm '+(ok?'ok':'mid');d.innerHTML=t}
+async function regAfter(x,ced,acc){regMsg('Guardando en la base…',true);
+  const t0=Date.now();
+  if(!x.dir&&!x.addr&&!$('#rev').checked){try{const l=await reverse(x.lat,x.lon);x.dir=l?String(l):'(no se encontró dirección)'}catch(e){}}
+  while(!x.dir&&!x.addr&&Date.now()-t0<12000)await sleep(300);
+  const pr=x.f?x.f.properties:null;
+  const rec={id:Date.now().toString(36)+Math.random().toString(36).slice(2,8),cedula:ced,fecha_equipo:new Date().toLocaleString('es-EC'),
+    referencia:x.ref||'Mi ubicación (GPS)',zona_secto:zsOf(x),provincia:x.dpa?x.dpa.v:'',canton:x.dpa?x.dpa.c:'',parroquia:x.dpa?x.dpa.p:'',tipo_parroquia:x.dpa?x.dpa.tp:'',
+    direccion:dirOf(x),precision_direccion:x.prec?x.prec.t:(x.dir?'aproximada (desde la coordenada)':''),latitud:+x.lat.toFixed(6),longitud:+x.lon.toFixed(6),
+    precision_gps_m:Math.round(acc),resultado:resOf(x),detalle:x.det||'',zona:pr?pr.z:'',region:pr?nice(pr.reg):''};
+  const q=regQ();q.push(rec);regSave(q);const left=await regSend();
+  if(left===0)regMsg(`<b>Guardado en la base</b> · cédula ${esc(ced.slice(0,3))}•••••${esc(ced.slice(-2))}`,true);
+  else regMsg(`<b>Sin conexión:</b> el registro quedó en este equipo y se enviará solo cuando vuelva el internet${left>1?` (${left} pendientes)`:''}.`,false)}
+async function regSend(){if(!REG_URL)return regQ().length;if(regBusy){while(regBusy)await sleep(200);return regQ().length}regBusy=true;
+  try{let q=regQ();
+    while(q.length){const r=q[0];let sent=false;
+      try{const res=await fetch(REG_URL,{method:'POST',body:JSON.stringify(r)});if(res.ok){try{await res.json()}catch(_){}sent=true}}
+      catch(e){try{await fetch(REG_URL,{method:'POST',mode:'no-cors',body:JSON.stringify(r)});sent=true}catch(_){}}
+      if(!sent)break;q=regQ().filter(y=>y.id!==r.id);regSave(q)}
+    return q.length}finally{regBusy=false}}
+addEventListener('online',()=>regSend());
+{const st=document.createElement('style');st.textContent=`.cedw{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:5000;display:flex;align-items:center;justify-content:center;padding:16px}
+.cedb{background:var(--card,#1c1d22);border:1px solid var(--line2,#3a3c44);border-radius:14px;padding:20px;width:100%;max-width:380px;box-shadow:0 20px 50px rgba(0,0,0,.6)}
+.cedt{font-size:18px;font-weight:700}.cedb input#cedI{width:100%;font-size:20px;letter-spacing:.12em;padding:10px 12px}
+.cede{color:#ff6b6b;font-size:12.5px;min-height:18px;margin-top:6px}.cedc{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:var(--tx2,#a9abb3);line-height:1.45;cursor:pointer}
+.cedc input{margin-top:3px;flex:0 0 auto}.regm{margin-top:10px;padding:9px 12px;border-radius:10px;font-size:13px;border:1px solid}
+.regm.ok{color:#22c55e;border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.08)}.regm.mid{color:#ff8c1a;border-color:rgba(255,140,26,.45);background:rgba(255,140,26,.08)}`;document.head.appendChild(st)}
+
 $('#bGeo').onclick=gpsStart;
 /* botón GPS sobre el mapa, debajo del zoom */
 {const G=L.control({position:'topleft'});G.onAdd=()=>{const d=L.DomUtil.create('div','leaflet-bar leaflet-control');
